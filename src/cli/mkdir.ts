@@ -32,6 +32,9 @@ export function createMkdirCommand(): Command {
         console.log(chalk.green('✓ Folder created successfully'));
         console.log(chalk.gray(`  Folder ID: ${folderId}`));
         console.log(chalk.gray(`  Full path: ${path}/${folderName}`));
+
+        // Explicitly exit to avoid hanging from open handles
+        process.exit(0);
       } catch (error) {
         if (error instanceof Error) {
           console.error(chalk.red('Error:'), error.message);

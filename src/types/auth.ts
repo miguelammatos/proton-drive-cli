@@ -29,7 +29,9 @@ export interface SessionCredentials {
   refreshToken: string;
   scopes: string[];
   passwordMode: number;
+  username?: string; // Stored for automatic re-authentication
   mailboxPassword?: string; // Stored for crypto operations (encrypted storage recommended in production)
+  tokenRefreshedAt?: number; // Unix timestamp (seconds) when the access token was last refreshed/obtained
 }
 
 export interface SRPHandshake {

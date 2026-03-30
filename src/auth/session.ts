@@ -69,14 +69,14 @@ export class SessionManager {
 
   /**
    * Check if a valid session exists
-   * @returns True if a valid session exists
+   * @returns True if a valid session exists (structure is valid and refresh token is present)
    */
   static async hasValidSession(): Promise<boolean> {
     const session = await this.loadSession();
     if (!session) return false;
 
-    // TODO: Check if token is expired by decoding JWT
-    // For now, just check if required fields exist
+    // Check structure validity. The access token may be expired, but as long
+    // as we have a refresh token the session can be revived by the API client.
     return this.isValidSession(session);
   }
 

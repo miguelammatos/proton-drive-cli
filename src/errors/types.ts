@@ -5,6 +5,7 @@ export enum ErrorCode {
   // Authentication errors
   AUTH_FAILED = 'AUTH_FAILED',
   SESSION_EXPIRED = 'SESSION_EXPIRED',
+  INSUFFICIENT_SCOPE = 'INSUFFICIENT_SCOPE',
   INVALID_CREDENTIALS = 'INVALID_CREDENTIALS',
   TWO_FACTOR_REQUIRED = 'TWO_FACTOR_REQUIRED',
 
@@ -68,6 +69,9 @@ export class AppError extends Error {
 
       case ErrorCode.SESSION_EXPIRED:
         return 'Your session has expired. Please login again with: proton-drive login';
+
+      case ErrorCode.INSUFFICIENT_SCOPE:
+        return 'Your session has insufficient permissions for Drive operations. This typically happens after a long idle period or token refresh. Please login again with: proton-drive login';
 
       case ErrorCode.INVALID_CREDENTIALS:
         return 'Invalid email or password. Please check your credentials.';
@@ -142,6 +146,7 @@ export class AppError extends Error {
     switch (this.code) {
       case ErrorCode.AUTH_FAILED:
       case ErrorCode.SESSION_EXPIRED:
+      case ErrorCode.INSUFFICIENT_SCOPE:
         return 'Run: proton-drive login';
 
       case ErrorCode.NETWORK_ERROR:

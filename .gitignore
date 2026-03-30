@@ -5,3 +5,9 @@ dist/
 .DS_Store
 .vscode/
 .idea/
+
+# Build artifacts
+standalone/
+*.tar.gz
+*.tgz
+*.tbz2

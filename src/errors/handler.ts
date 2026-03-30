@@ -163,6 +163,31 @@ export function mapSystemError(error: NodeJS.ErrnoException): AppError {
         true
       );
 
+    case 'EPIPE':
+      return new AppError(
+        'Connection broken (EPIPE)',
+        ErrorCode.NETWORK_ERROR,
+        {},
+        true
+      );
+
+    case 'ECONNABORTED':
+      return new AppError(
+        'Connection aborted',
+        ErrorCode.NETWORK_ERROR,
+        {},
+        true
+      );
+
+    case 'EHOSTUNREACH':
+    case 'ENETUNREACH':
+      return new AppError(
+        'Network unreachable',
+        ErrorCode.NETWORK_ERROR,
+        {},
+        true
+      );
+
     default:
       return new AppError(
         error.message || 'System error',
@@ -192,8 +217,28 @@ export function toAppError(error: unknown): AppError {
     return mapSystemError(error as NodeJS.ErrnoException);
   }
 
-  // Generic Error
+  // Check for insufficient scope error (from our API client)
   if (error instanceof Error) {
+    const err = error as any;
+    if (err.code === 'INSUFFICIENT_SCOPE' || err.requiresRelogin) {
+      return new AppError(
+        error.message,
+        ErrorCode.INSUFFICIENT_SCOPE,
+        { originalError: error.name },
+        false
+      );
+    }
+
+    // Check for 9101 error in message
+    if (error.message.includes('9101') || error.message.includes('insufficient scope')) {
+      return new AppError(
+        error.message,
+        ErrorCode.INSUFFICIENT_SCOPE,
+        { originalError: error.name },
+        false
+      );
+    }
+
     return new AppError(
       error.message,
       ErrorCode.UNKNOWN_ERROR,

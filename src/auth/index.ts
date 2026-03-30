@@ -62,7 +62,9 @@ export class AuthService {
         refreshToken: authResponse.RefreshToken,
         scopes: authResponse.Scopes,
         passwordMode: authResponse.PasswordMode,
+        username, // Store for automatic re-authentication
         mailboxPassword: password, // Store for crypto operations
+        tokenRefreshedAt: Math.floor(Date.now() / 1000),
       };
 
       // Step 6: Save session
@@ -124,11 +126,13 @@ export class AuthService {
         currentSession.refreshToken
       );
 
-      // Update session with new tokens
+      // Update session with new tokens, scopes, and timestamp
       const updatedSession: SessionCredentials = {
         ...currentSession,
         accessToken: refreshResponse.AccessToken,
         refreshToken: refreshResponse.RefreshToken,
+        scopes: refreshResponse.Scopes || currentSession.scopes,
+        tokenRefreshedAt: Math.floor(Date.now() / 1000),
       };
 
       await SessionManager.saveSession(updatedSession);

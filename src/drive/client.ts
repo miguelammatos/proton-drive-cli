@@ -24,6 +24,7 @@ export class DriveClient {
   private fileUploader: FileUploader;
   private fileDownloader: FileDownloader;
   private initialized: boolean = false;
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(apiBaseUrl: string = 'https://drive-api.proton.me') {
     // Initialize API client
@@ -49,7 +50,8 @@ export class DriveClient {
 
   /**
    * Initialize from session
-   * Loads the mailbox password from the saved session
+   * Loads the mailbox password from the saved session and proactively
+   * refreshes the access token if it's stale.
    */
   async initializeFromSession(): Promise<void> {
     const session = await SessionManager.loadSession();
@@ -61,7 +63,40 @@ export class DriveClient {
       throw new Error('Mailbox password not found in session. Please login again.');
     }
 
+    // Proactively refresh the token before doing any work.
+    // This is critical for backup scripts that may run hours/days apart.
+    await this.driveApi.ensureFreshToken();
+
     await this.initialize(session.mailboxPassword);
+  }
+
+  /**
+   * Start a keepalive timer that pings the API periodically.
+   * Useful for long-running operations (large uploads) to prevent
+   * the session from going stale during idle periods between API calls.
+   * @param intervalMs - Ping interval in milliseconds (default: 5 minutes)
+   */
+  startKeepAlive(intervalMs: number = 5 * 60 * 1000): void {
+    this.stopKeepAlive();
+    this.keepAliveTimer = setInterval(() => {
+      this.driveApi.keepAlive().catch(() => {
+        // Errors are logged inside keepAlive; nothing to do here
+      });
+    }, intervalMs);
+    // Don't let the timer prevent Node from exiting
+    if (this.keepAliveTimer.unref) {
+      this.keepAliveTimer.unref();
+    }
+  }
+
+  /**
+   * Stop the keepalive timer
+   */
+  stopKeepAlive(): void {
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
   }
 
   /**
@@ -118,7 +153,8 @@ export class DriveClient {
     filePath: string,
     destinationPath: string,
     onProgress?: (uploaded: number, total: number) => void,
-    fileName?: string
+    fileName?: string,
+    batchSize: number = 50
   ): Promise<UploadResult> {
     if (!this.initialized) {
       throw new Error('Client not initialized. Call initialize() first.');
@@ -136,7 +172,7 @@ export class DriveClient {
     };
 
     // Upload the file
-    return await this.fileUploader.uploadFile(filePath, uploadContext, onProgress, fileName);
+    return await this.fileUploader.uploadFile(filePath, uploadContext, onProgress, fileName, batchSize);
   }
 
   /**

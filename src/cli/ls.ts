@@ -45,7 +45,8 @@ export function createLsCommand(): Command {
           if (isVerbose()) {
             console.log(chalk.yellow('\nFolder is empty.'));
           }
-          return;
+          // Explicitly exit to avoid hanging from open handles
+          process.exit(0);
         }
 
         // Decrypt names and create nodes
@@ -129,6 +130,9 @@ export function createLsCommand(): Command {
             outputResult(decryptedName);
           }
         }
+
+        // Explicitly exit to avoid hanging from open handles
+        process.exit(0);
       } catch (error) {
         handleError(error, process.env.DEBUG === 'true');
         process.exit(1);

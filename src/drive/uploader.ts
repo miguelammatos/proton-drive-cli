@@ -41,19 +41,44 @@ export class FileUploader {
 
   /**
    * Upload a file
+   * @param filePath - Path to the file to upload
+   * @param uploadContext - Upload context with volume/share IDs
+   * @param onProgress - Progress callback
+   * @param fileName - Override filename
+   * @param batchSize - Number of blocks per batch (default: 50, use smaller for unstable connections)
    */
   async uploadFile(
     filePath: string,
     uploadContext: UploadContext,
     onProgress?: (uploaded: number, total: number) => void,
-    fileName?: string
+    fileName?: string,
+    batchSize: number = 50
   ): Promise<UploadResult> {
+    verboseLog(`[Upload] Starting upload for: ${filePath}`);
+    verboseLog(`[Upload] Context: volumeId=${uploadContext.volumeId}, shareId=${uploadContext.shareId}`);
+
+    // Setup global error handlers for diagnostics
+    const handleUncaught = (err: Error) => {
+      console.error('[FATAL] Uncaught exception during upload:', err.message);
+      console.error(err.stack);
+      process.exit(99);
+    };
+    const handleUnhandled = (reason: any) => {
+      console.error('[FATAL] Unhandled promise rejection during upload:', reason);
+      if (reason?.stack) console.error(reason.stack);
+      process.exit(98);
+    };
+    process.on('uncaughtException', handleUncaught);
+    process.on('unhandledRejection', handleUnhandled);
+
     // Validate file exists
     try {
       await fs.access(filePath);
     } catch {
       throw new Error(`File not found: ${filePath}`);
     }
+
+    try {
 
     // Use provided fileName or extract from filePath
     const actualFileName = fileName || path.basename(filePath);
@@ -65,6 +90,7 @@ export class FileUploader {
     );
 
     // Get signing key and address email
+    verboseLog('[Upload] Step 0: Getting address info...');
     const addressId = this.driveCrypto.getPrimaryAddressId();
     if (!addressId) {
       throw new Error('No address ID available');
@@ -76,15 +102,20 @@ export class FileUploader {
     }
 
     const signingKey = this.driveCrypto.getSigningKey(addressId);
+    verboseLog('[Upload] Step 0: Got address info OK');
 
     // Step 1: Generate node passphrase
+    verboseLog('[Upload] Step 1: Generating node passphrase...');
     const nodePassphrase = this.metadataCreator.generateNodePassphrase();
+    verboseLog('[Upload] Step 1: Done');
 
     // Step 2: Generate node key pair (private key encrypted with passphrase)
+    verboseLog('[Upload] Step 2: Generating key pair...');
     const nodeKeyPair = await this.crypto.generateKeyPair(
       `file-${actualFileName}`,
       nodePassphrase
     );
+    verboseLog('[Upload] Step 2: Done');
 
     // The NodeKey is the encrypted private key (for storage in the API)
     const nodeKey = nodeKeyPair.encryptedPrivateKeyArmored;
@@ -93,11 +124,14 @@ export class FileUploader {
     const nodePrivateKey = nodeKeyPair.decryptedPrivateKey;
 
     // Step 3: Generate content session key (using the decrypted private key)
+    verboseLog('[Upload] Step 3: Generating session key...');
     const contentSessionKey = await this.crypto.generateSessionKeyForKey(
       nodePrivateKey
     );
+    verboseLog('[Upload] Step 3: Done');
 
     // Step 4: Encrypt file name with parent's key
+    verboseLog('[Upload] Step 4: Encrypting file name...');
     const encryptedName = await this.metadataCreator.encryptFileName(
       actualFileName,
       uploadContext.parentNodeContext.nodeKey
@@ -107,8 +141,10 @@ export class FileUploader {
       uploadContext.parentLinkId,
       actualFileName
     );
+    verboseLog('[Upload] Step 4: Done');
 
     // Step 5: Encrypt node passphrase with parent's key
+    verboseLog('[Upload] Step 5: Encrypting node passphrase...');
     const encryptedNodePassphrase = await this.metadataCreator.encryptNodePassphrase(
       nodePassphrase,
       uploadContext.parentNodeContext.nodeKey
@@ -119,25 +155,31 @@ export class FileUploader {
       nodePassphrase,
       signingKey
     );
+    verboseLog('[Upload] Step 5: Done');
 
     // Step 6: Encrypt content session key with the SAME decrypted private key
     // OpenPGP will internally extract the public key from it
+    verboseLog('[Upload] Step 6: Encrypting session key...');
     const { keyPacket: contentKeyPacket } = await this.crypto.encryptSessionKey(
       contentSessionKey,
       [nodePrivateKey]
     );
+    verboseLog('[Upload] Step 6: Done');
 
     // Sign the session key DATA, not the key packet
+    verboseLog('[Upload] Step 6b: Signing session key...');
     const contentKeyPacketSignature = await this.metadataCreator.signData(
       contentSessionKey.data,
       nodePrivateKey  // Sign with node key
     );
+    verboseLog('[Upload] Step 6b: Done');
 
     // Step 7: Detect MIME type from file extension (use actualFileName for better detection)
     const mimeType = mime.lookup(actualFileName) || 'application/octet-stream';
+    verboseLog(`[Upload] Step 7: MIME type: ${mimeType}`);
 
     // Step 8: Create file metadata on server
-    verboseLog('Creating file metadata...');
+    verboseLog('[Upload] Step 8: Creating file metadata on server...');
     const createFileResponse = await this.driveApi.createFile(uploadContext.shareId, {
       ParentLinkID: uploadContext.parentLinkId,
       Name: encryptedName,
@@ -156,104 +198,94 @@ export class FileUploader {
 
     verboseLog(`✓ File created (ID: ${fileId})`);
 
-    // Step 9: Read and encrypt blocks
-    verboseLog('Reading and encrypting blocks...');
-    const blocks: FileBlock[] = [];
-
-    for await (const block of this.chunker.chunkFile(filePath)) {
-      blocks.push(block);
-    }
-
-    const encryptedBlocks = await this.encryptor.encryptBlocks(
-      blocks,
-      contentSessionKey,
-      nodePrivateKey,  // Node key for encrypting the signature
-      signingKey,      // Address key for signing the block data
-      MAX_PARALLEL_BLOCKS
-    );
-
-    verboseLog(`✓ ${blocks.length} block${blocks.length > 1 ? 's' : ''} encrypted`);
-
-    // Step 10: Get verification data
-    verboseLog('Getting verification data...');
+    // Step 9: Get verification data FIRST (needed for all blocks)
+    verboseLog('[Upload] Step 9: Getting verification data...');
     const verificationData = await this.driveApi.getVerificationData(
       uploadContext.volumeId,
       fileId,
       revisionId
     );
-
     const verificationCode = Buffer.from(verificationData.VerificationCode, 'base64');
+    verboseLog('[Upload] Step 9: Done');
 
-    // Step 11: Compute verification tokens for each block
-    const blocksWithTokens = encryptedBlocks.map((block) => {
-      const verificationToken = this.crypto.computeVerificationToken(
-        verificationCode,
-        block.encryptedData!
-      );
-      return {
-        ...block,
-        verificationToken,
-      };
-    });
-
-    // Step 12: Create block upload links
-    verboseLog('Getting upload URLs...');
-    const blockList = blocksWithTokens.map((block) => ({
-      Index: block.index,
-      Hash: Buffer.from(block.hash, 'hex').toString('base64'),  // Convert hex to base64
-      EncSignature: block.encryptedSignature!,
-      Size: block.encryptedData!.length,
-      Verifier: {
-        Token: Buffer.from(block.verificationToken).toString('base64'),
-      },
-    }));
-
-    const blockLinks = await this.driveApi.createBlockLinks(
-      uploadContext.volumeId,
-      uploadContext.shareId,
-      fileId,
-      revisionId,
-      addressId,
-      blockList
-    );
-
-    // Step 13: Upload blocks
-    verboseLog('Uploading blocks...');
+    // Step 10: Process blocks in batches to avoid memory exhaustion
+    // For large files (12GB = 3000+ blocks), loading all into memory causes OOM crash
+    // Use smaller batch sizes for unstable connections (e.g., 10-20)
+    const BATCH_SIZE = batchSize;
+    const manifestHashes: Uint8Array[] = []; // Keep only hashes for manifest
     let uploadedBytes = 0;
+    let blockIndex = 0;
+    let totalBlocks = blockCount;
 
-    if (!blockLinks || !blockLinks.UploadLinks) {
-      throw new Error(`Invalid block links response: ${JSON.stringify(blockLinks)}`);
+    verboseLog(`[Upload] Step 10: Processing ${totalBlocks} blocks in batches of ${BATCH_SIZE}...`);
+
+    // Process file in batches
+    let currentBatch: FileBlock[] = [];
+
+    for await (const block of this.chunker.chunkFile(filePath)) {
+      currentBatch.push(block);
+
+      // When batch is full, process it
+      if (currentBatch.length >= BATCH_SIZE) {
+        await this.processBatch(
+          currentBatch,
+          contentSessionKey,
+          nodePrivateKey,
+          signingKey,
+          verificationCode,
+          uploadContext,
+          fileId,
+          revisionId,
+          addressId,
+          manifestHashes,
+          (batchUploaded) => {
+            uploadedBytes += batchUploaded;
+            if (onProgress) {
+              onProgress(uploadedBytes, fileSize);
+            }
+          },
+          blockIndex,
+          totalBlocks
+        );
+        blockIndex += currentBatch.length;
+        currentBatch = []; // Free memory
+
+        // Force garbage collection hint (not guaranteed but helps)
+        if (global.gc) {
+          global.gc();
+        }
+      }
     }
 
-    for (let i = 0; i < blocksWithTokens.length; i++) {
-      const block = blocksWithTokens[i];
-      const blockLink = blockLinks.UploadLinks.find((b) => b.Index === block.index);
-
-      if (!blockLink) {
-        throw new Error(`No upload URL for block ${block.index}. Available blocks: ${blockLinks.UploadLinks.map(b => b.Index).join(', ')}`);
-      }
-
-      await this.driveApi.uploadBlock(
-        blockLink.URL,
-        blockLink.Token,
-        block.encryptedData!
-      );
-
-      uploadedBytes += block.size;
-      if (onProgress) {
-        onProgress(uploadedBytes, fileSize);
-      }
-
-      verboseLog(
-        `  Block ${i + 1}/${blocksWithTokens.length} (${this.formatSize(uploadedBytes)}/${this.formatSize(fileSize)})`
+    // Process remaining blocks
+    if (currentBatch.length > 0) {
+      await this.processBatch(
+        currentBatch,
+        contentSessionKey,
+        nodePrivateKey,
+        signingKey,
+        verificationCode,
+        uploadContext,
+        fileId,
+        revisionId,
+        addressId,
+        manifestHashes,
+        (batchUploaded) => {
+          uploadedBytes += batchUploaded;
+          if (onProgress) {
+            onProgress(uploadedBytes, fileSize);
+          }
+        },
+        blockIndex,
+        totalBlocks
       );
     }
 
     verboseLog('✓ All blocks uploaded');
 
-    // Step 14: Generate and sign the manifest
-    verboseLog('Finalizing upload...');
-    const manifestData = this.createManifest(blocksWithTokens);
+    // Step 11: Generate and sign the manifest from collected hashes
+    verboseLog('[Upload] Step 11: Finalizing upload...');
+    const manifestData = Buffer.concat(manifestHashes);
     const manifestSignature = await this.metadataCreator.signData(
       manifestData,
       signingKey  // Sign with address key (SDK: nodeRevisionDraftKeys.signatureAddress.addressKey)
@@ -270,16 +302,187 @@ export class FileUploader {
 
     verboseLog('✓ Upload complete!\n');
 
+    // Cleanup error handlers
+    process.removeListener('uncaughtException', handleUncaught);
+    process.removeListener('unhandledRejection', handleUnhandled);
+
     return {
       fileId,
       revisionId,
       size: fileSize,
-      uploadedBlocks: blocks.length,
+      uploadedBlocks: blockCount,
     };
+    } catch (error) {
+      // Cleanup error handlers
+      process.removeListener('uncaughtException', handleUncaught);
+      process.removeListener('unhandledRejection', handleUnhandled);
+
+      verboseLog(`[Upload] Error during upload: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof Error && error.stack) {
+        verboseLog(`[Upload] Stack trace: ${error.stack}`);
+      }
+      throw error;
+    }
   }
 
   /**
-   * Create manifest data for signing
+   * Check if an error is a retryable network error
+   */
+  private isRetryableError(error: any): boolean {
+    const RETRYABLE_STATUS_CODES = [502, 503, 504, 408, 429, 500];
+    const RETRYABLE_ERROR_CODES = [
+      'ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EPIPE', 'ENOTFOUND',
+      'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPROTO', 'ECONNREFUSED'
+    ];
+
+    const statusCode = error.response?.status;
+    const errorCode = error.code;
+
+    return (statusCode && RETRYABLE_STATUS_CODES.includes(statusCode)) ||
+           (errorCode && RETRYABLE_ERROR_CODES.includes(errorCode));
+  }
+
+  /**
+   * Process a batch of blocks: encrypt, get upload links, upload, and free memory
+   * This prevents OOM for large files by not holding all blocks in memory
+   * Includes batch-level retry for transient network errors
+   */
+  private async processBatch(
+    blocks: FileBlock[],
+    contentSessionKey: any,
+    nodePrivateKey: any,
+    signingKey: any,
+    verificationCode: Uint8Array,
+    uploadContext: UploadContext,
+    fileId: string,
+    revisionId: string,
+    addressId: string,
+    manifestHashes: Uint8Array[],
+    onBatchProgress: (bytes: number) => void,
+    startIndex: number,
+    totalBlocks: number,
+    maxBatchRetries: number = 3
+  ): Promise<void> {
+    const batchStart = startIndex + 1;
+    const batchEnd = startIndex + blocks.length;
+
+    for (let batchAttempt = 1; batchAttempt <= maxBatchRetries; batchAttempt++) {
+      try {
+        await this.processBatchInternal(
+          blocks, contentSessionKey, nodePrivateKey, signingKey,
+          verificationCode, uploadContext, fileId, revisionId, addressId,
+          manifestHashes, onBatchProgress, startIndex, totalBlocks
+        );
+        return; // Success
+      } catch (error: any) {
+        if (this.isRetryableError(error) && batchAttempt < maxBatchRetries) {
+          const delay = Math.min(5000 * batchAttempt, 30000); // 5s, 10s, 15s... max 30s
+          console.log(`  ⚠ Batch ${batchStart}-${batchEnd} failed (${error.code || error.message}), retrying entire batch in ${delay / 1000}s (attempt ${batchAttempt}/${maxBatchRetries})...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  /**
+   * Internal batch processing logic
+   */
+  private async processBatchInternal(
+    blocks: FileBlock[],
+    contentSessionKey: any,
+    nodePrivateKey: any,
+    signingKey: any,
+    verificationCode: Uint8Array,
+    uploadContext: UploadContext,
+    fileId: string,
+    revisionId: string,
+    addressId: string,
+    manifestHashes: Uint8Array[],
+    onBatchProgress: (bytes: number) => void,
+    startIndex: number,
+    totalBlocks: number
+  ): Promise<void> {
+    const batchStart = startIndex + 1;
+    const batchEnd = startIndex + blocks.length;
+    verboseLog(`  Processing batch: blocks ${batchStart}-${batchEnd} of ${totalBlocks}`);
+
+    // Encrypt blocks in this batch
+    const encryptedBlocks = await this.encryptor.encryptBlocks(
+      blocks,
+      contentSessionKey,
+      nodePrivateKey,
+      signingKey,
+      MAX_PARALLEL_BLOCKS
+    );
+
+    // Compute verification tokens and build block list for API
+    const blocksWithTokens = encryptedBlocks.map((block) => {
+      const verificationToken = this.crypto.computeVerificationToken(
+        verificationCode,
+        block.encryptedData!
+      );
+      return {
+        ...block,
+        verificationToken,
+      };
+    });
+
+    // Store hashes for manifest (these are small - just 32 bytes each)
+    for (const block of blocksWithTokens) {
+      manifestHashes.push(Buffer.from(block.hash, 'hex'));
+    }
+
+    // Get upload links for this batch
+    const blockList = blocksWithTokens.map((block) => ({
+      Index: block.index,
+      Hash: Buffer.from(block.hash, 'hex').toString('base64'),
+      EncSignature: block.encryptedSignature!,
+      Size: block.encryptedData!.length,
+      Verifier: {
+        Token: Buffer.from(block.verificationToken).toString('base64'),
+      },
+    }));
+
+    const blockLinks = await this.driveApi.createBlockLinks(
+      uploadContext.volumeId,
+      uploadContext.shareId,
+      fileId,
+      revisionId,
+      addressId,
+      blockList
+    );
+
+    if (!blockLinks || !blockLinks.UploadLinks) {
+      throw new Error(`Invalid block links response for batch ${batchStart}-${batchEnd}`);
+    }
+
+    // Upload blocks in this batch
+    for (const block of blocksWithTokens) {
+      const blockLink = blockLinks.UploadLinks.find((b) => b.Index === block.index);
+
+      if (!blockLink) {
+        throw new Error(`No upload URL for block ${block.index}`);
+      }
+
+      await this.driveApi.uploadBlock(
+        blockLink.URL,
+        blockLink.Token,
+        block.encryptedData!
+      );
+
+      onBatchProgress(block.size);
+
+      // Clear encrypted data immediately after upload to free memory
+      block.encryptedData = undefined;
+    }
+
+    verboseLog(`  ✓ Batch ${batchStart}-${batchEnd} uploaded`);
+  }
+
+  /**
+   * Create manifest data for signing (legacy method, kept for compatibility)
    * Format: concatenation of all block hashes (as raw bytes)
    * SDK: mergeUint8Arrays(hashes) where hashes are Uint8Array
    */

@@ -156,6 +156,8 @@ export function createLoginCommand(): Command {
           } else if (!isQuiet()) {
             outputResult('OK');
           }
+          // Explicitly exit to avoid hanging from open handles (signal listeners, inquirer, etc.)
+          process.exit(0);
         } catch (error: any) {
           if (spinner) {
             spinner.stop();
@@ -184,7 +186,7 @@ export function createLoginCommand(): Command {
                 retrySpinner.succeed(chalk.green('Login successful!'));
                 console.log(chalk.dim('Session saved to ~/.proton-drive-cli/session.json'));
                 console.log('\nYou can now use the CLI to upload files to Proton Drive.');
-                return;
+                process.exit(0);
               } catch (retryError: any) {
                 retrySpinner.fail();
                 if (retryError.requiresCaptcha) {
@@ -203,6 +205,7 @@ export function createLoginCommand(): Command {
               verifySpinner.succeed(chalk.green('Login successful!'));
               console.log(chalk.dim('Session saved to ~/.proton-drive-cli/session.json'));
               console.log('\nYou can now use the CLI to upload files to Proton Drive.');
+              process.exit(0);
             } catch (retryError: any) {
               verifySpinner.fail();
               if (retryError.requiresCaptcha) {
@@ -252,11 +255,12 @@ export function createLogoutCommand(): Command {
 
         if (!isAuthenticated) {
           console.log(chalk.yellow('Not currently logged in'));
-          return;
+          process.exit(0);
         }
 
         await authService.logout();
         console.log(chalk.green('✓ Logged out successfully'));
+        process.exit(0);
       } catch (error) {
         handleError(error, process.env.DEBUG === 'true');
         process.exit(1);
@@ -288,10 +292,25 @@ export function createStatusCommand(): Command {
           console.log(`  ${chalk.dim('Session ID:')} ${session.sessionId.substring(0, 20)}...`);
           console.log(`  ${chalk.dim('Scopes:')} ${session.scopes.join(', ')}`);
           console.log(`  ${chalk.dim('Password Mode:')} ${session.passwordMode === 1 ? 'Single' : 'Two-password'}`);
+
+          if (session.tokenRefreshedAt) {
+            const age = Math.floor(Date.now() / 1000) - session.tokenRefreshedAt;
+            const ageMinutes = Math.floor(age / 60);
+            const ageHours = Math.floor(ageMinutes / 60);
+            const ageStr = ageHours > 0
+              ? `${ageHours}h ${ageMinutes % 60}m ago`
+              : `${ageMinutes}m ago`;
+            console.log(`  ${chalk.dim('Token Age:')} ${ageStr}`);
+          } else {
+            console.log(`  ${chalk.dim('Token Age:')} ${chalk.yellow('unknown (legacy session, will refresh on next use)')}`);
+          }
         } else {
           console.log(chalk.yellow('✗ Not authenticated'));
           console.log(chalk.dim('\nRun:'), chalk.bold('proton-drive login'));
         }
+
+        // Explicitly exit to avoid hanging from open handles
+        process.exit(0);
       } catch (error) {
         handleError(error, process.env.DEBUG === 'true');
         process.exit(1);

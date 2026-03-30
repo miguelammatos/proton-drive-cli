@@ -30,6 +30,7 @@ export function createUploadCommand(): Command {
     .argument('[destination]', 'Destination path in Drive - can be a folder (/Documents) or include filename (/Documents/newname.txt)', '/')
     .option('--no-progress', 'Disable progress output')
     .option('--name <filename>', 'Filename to use when uploading from stdin')
+    .option('--batch-size <size>', 'Blocks per batch (default: 50, use 10-20 for unstable connections)', '50')
     .action(async (file: string, destination: string, options) => {
       const startTime = Date.now();
       let uploadCancelled = false;
@@ -194,11 +195,13 @@ export function createUploadCommand(): Command {
 
         // Upload file (use actualFilePath which is either the original file or temp file)
         // For stdin uploads, we pass the fileName separately since the temp file has a generated name
+        const batchSize = parseInt(options.batchSize, 10) || 50;
         const result = await client.uploadFile(
           actualFilePath,
           uploadDestination,
           onProgress,
-          isStdin ? fileName : undefined
+          isStdin ? fileName : undefined,
+          batchSize
         );
 
         if (progressSpinner) {
@@ -227,6 +230,9 @@ export function createUploadCommand(): Command {
           // Normal: Just show file ID for scripting
           outputResult(result.fileId);
         }
+
+        // Explicitly exit to avoid hanging from open handles
+        process.exit(0);
       } catch (error) {
         // Clean up temp file on error
         if (tempFilePath) {

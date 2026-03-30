@@ -101,6 +101,8 @@ async function downloadCommand(sourcePath: string, outputPath: string, options: 
       outputResult(result.filePath);
     }
 
+    // Explicitly exit to avoid hanging from open handles
+    process.exit(0);
   } catch (error) {
     handleError(error, process.env.DEBUG === 'true');
     process.exit(1);

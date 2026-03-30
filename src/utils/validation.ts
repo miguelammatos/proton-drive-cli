@@ -54,10 +54,15 @@ export function validateDestinationPath(destination: string): void {
 
 /**
  * Validate file size
+ *
+ * Note: Proton Drive's actual limit is based on user's storage quota.
+ * The CLI uses block-based uploads which can handle very large files.
+ * We set a generous default (4 TB) but this can be overridden.
+ * The server will reject uploads that exceed the user's quota.
  */
 export function validateFileSize(
   size: number,
-  maxSize: number = 100 * 1024 * 1024 * 1024 // 100GB default
+  maxSize: number = 4 * 1024 * 1024 * 1024 * 1024 // 4TB default (practical limit for block uploads)
 ): void {
   if (size === 0) {
     throw new AppError(
@@ -69,9 +74,12 @@ export function validateFileSize(
   }
 
   if (size > maxSize) {
-    const maxSizeGB = (maxSize / (1024 * 1024 * 1024)).toFixed(0);
+    const maxSizeTB = maxSize / (1024 * 1024 * 1024 * 1024);
+    const maxSizeStr = maxSizeTB >= 1
+      ? `${maxSizeTB.toFixed(0)} TB`
+      : `${(maxSize / (1024 * 1024 * 1024)).toFixed(0)} GB`;
     throw new AppError(
-      `File too large (max: ${maxSizeGB} GB)`,
+      `File too large (max: ${maxSizeStr})`,
       ErrorCode.FILE_TOO_LARGE,
       { size, maxSize },
       false
