@@ -126,7 +126,7 @@ export function createUploadCommand(): Command {
               padding: 1,
               borderColor: 'blue',
               borderStyle: 'round',
-              margin: { top: 1, bottom: 1 }
+              margin: { top: 1, bottom: 1, left: 0, right: 0 }
             }
           ));
         }
